@@ -1,0 +1,20 @@
+import express from 'express';
+import QRCode from 'qrcode';
+import {transact} from './store.js';
+import {createRoom,token,member,snapshot,mutate,fail} from './domain.js';
+export const app=express();app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
+app.use((req,res,next)=>{res.set('Cache-Control','no-store');res.set('X-Content-Type-Options','nosniff');if(req.method==='POST'&&req.headers.origin&&req.headers.origin!==(process.env.PUBLIC_ORIGIN||`http://${req.headers.host}`))return res.status(403).json({error:'来源不允许'});next();});
+const auth=req=>(req.headers.authorization||'').replace(/^Bearer /,'');
+app.post('/api/rooms',async(req,res,next)=>{try{await transact('room-create-budget',s=>{const day=new Date().toISOString().slice(0,10);if(!s||s.day!==day)s={day,count:0};if(s.count>=50)fail('今日房间创建上限已到，保留现有房间继续使用',429);s.count++;return {state:s};});next();}catch(e){next(e);}});
+app.get('/api/qr',async(req,res)=>{const text=String(req.query.text||'');if(text.length>1000)fail('链接过长');res.type('text/plain').send(await QRCode.toDataURL(text,{width:180,margin:2}));});
+app.get('/api/health',(req,res)=>res.json({ok:true,searchConfigured:!!process.env.YOUTUBE_API_KEY,storage:process.env.DATABASE_URL?'postgres':'local-sqlite'}));
+app.post('/api/rooms',async(req,res)=>{const id=token();const s=createRoom(req.body.nickname);await transact(id,()=>({state:s,result:null}));res.json({id,token:s.owner,invite:s.invite});});
+app.post('/api/rooms/:id/join',async(req,res)=>res.json(await transact(req.params.id,s=>{if(!s||s.closed||s.invite!==req.body.invite)fail('加入链接无效',403);if(Object.keys(s.members).length>100)fail('房间成员已满');const t=token();s.members[t]={nickname:String(req.body.nickname||'家人').slice(0,24),seen:Date.now(),role:'guest'};return {state:s,result:{token:t}};})));
+app.get('/api/rooms/:id',async(req,res)=>res.json(await transact(req.params.id,s=>{member(s,auth(req)).seen=Date.now();const out=snapshot(s,auth(req));if(req.query.device===s.playback.lease)out.pending=s.commands.filter(c=>Date.now()-c.created<15000);return {state:s,result:out};})));
+app.post('/api/rooms/:id/action',async(req,res)=>res.json(await transact(req.params.id,s=>{mutate(s,auth(req),req.body);return {state:s,result:s.closed?{closed:true}:snapshot(s,auth(req))};})));
+const inflight=new Map();
+app.post('/api/rooms/:id/search',async(req,res)=>{const q=String(req.body.q||'').trim().slice(0,100);if(q.length<2)fail('请输入至少两个字');await transact(req.params.id,s=>{member(s,auth(req));return {state:s};});if(!process.env.YOUTUBE_API_KEY)fail('在线搜索尚未配置，请使用手动 YouTube 链接',503);
+const key=q+' '+(req.body.original?'官方 原唱':'KTV 伴奏 Karaoke');const date=new Date().toISOString().slice(0,10);const cached=await transact('search-budget',s=>{s||={date,count:0,cache:{},rates:{}};if(s.date!==date)s={date,count:0,cache:{},rates:{}};const now=Date.now();if(s.cache[key]&&now-s.cache[key].at<3600000)return {state:s,result:s.cache[key].items};if(now-(s.rates[auth(req)]||0)<5000)fail('搜索太频繁，请稍候',429);if(s.count>=Number(process.env.SEARCH_DAILY_BUDGET||60))fail('今日搜索预算已用完，请使用收藏或手动链接',429);s.rates[auth(req)]=now;if(!inflight.has(key))s.count++;return {state:s};});if(cached)return res.json(cached);
+if(!inflight.has(key))inflight.set(key,(async()=>{const url=new URL('https://www.googleapis.com/youtube/v3/search');Object.entries({part:'snippet',type:'video',videoEmbeddable:'true',maxResults:'12',q:key,key:process.env.YOUTUBE_API_KEY}).forEach(([k,v])=>url.searchParams.set(k,v));const r=await fetch(url,{signal:AbortSignal.timeout(12000)});if(!r.ok)fail('YouTube 搜索不可用或配额耗尽，请用链接点歌',503);const data=await r.json();const items=data.items.map(x=>({videoId:x.id.videoId,title:x.snippet.title,channel:x.snippet.channelTitle,thumbnail:x.snippet.thumbnails.medium.url,version:/karaoke|伴奏|KTV/i.test(x.snippet.title)?'可能为伴奏（未经人工验证）':'版本未经人工验证'}));await transact('search-budget',s=>{s.cache[key]={at:Date.now(),items};return {state:s};});return items;})().finally(()=>inflight.delete(key)));res.json(await inflight.get(key));});
+app.use((e,req,res,next)=>{res.status(e.status||500).json({error:e.status?e.message:'服务暂时不可用，请检查服务端配置'});});
+
