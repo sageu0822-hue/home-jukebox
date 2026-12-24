@@ -1,0 +1,264 @@
+// Generated from the tested project sources. No passwords belong in this file.
+import { randomBytes, randomUUID } from 'node:crypto';
+const token = () => randomBytes(24).toString('base64url');
+function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
+function videoId(input) { try {
+    if (/^[\w-]{11}$/.test(input))
+        return input;
+    const u = new URL(input);
+    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(u.hostname))
+        return null;
+    const id = u.hostname === 'youtu.be' ? u.pathname.slice(1) : u.searchParams.get('v') || u.pathname.split('/')[2];
+    return /^[\w-]{11}$/.test(id || '') ? id : null;
+}
+catch {
+    return null;
+} }
+function createRoom(nickname) { const owner = token(); return { invite: token(), owner, members: { [owner]: { nickname: (nickname || '房主').slice(0, 24), seen: Date.now(), role: 'owner' } }, queue: [], history: [], favorites: [], commands: [], processed: [], version: 0, closed: false, permissions: { skip: false, deleteOthers: false, volume: false }, playback: { current: null, time: 0, duration: 0, status: 'idle', lease: null, seen: 0 }, autoSkip: true }; }
+function member(s, t) { if (!s || s.closed)
+    fail('房间不存在或已关闭', 404); if (!Object.hasOwn(s.members, t))
+    fail('请先加入房间', 403); return s.members[t]; }
+function snapshot(s, t) { const m = member(s, t); const clean = x => ({ ...x, mine: x.member === t, member: undefined }); return { ...s, queue: s.queue.map(clean), history: s.history.map(clean), favorites: s.favorites.map(clean), owner: undefined, invite: m.role === 'owner' ? s.invite : undefined, members: Object.values(s.members).filter(x => Date.now() - x.seen < 45000), playback: { ...s.playback, current: s.playback.current ? clean(s.playback.current) : null, lease: undefined, online: Date.now() - s.playback.seen < 15000 }, commands: undefined, processed: undefined, role: m.role }; }
+function advance(s) { if (s.playback.current) {
+    s.history.unshift({ ...s.playback.current, playedAt: Date.now() });
+    s.history = s.history.slice(0, 200);
+} s.playback.current = s.queue.shift() || null; s.playback.time = 0; s.playback.status = s.playback.current ? 'loading' : 'idle'; }
+function mutate(s, t, a) {
+    const m = member(s, t);
+    m.seen = Date.now();
+    if (!a.requestId || typeof a.requestId !== 'string')
+        fail('缺少请求标识');
+    if (s.processed.includes(a.requestId))
+        return;
+    const own = m.role === 'owner';
+    const p = s.playback;
+    switch (a.type) {
+        case 'enqueue': {
+            const id = videoId(a.videoId || '');
+            if (!id)
+                fail('请输入有效的 YouTube 链接或视频 ID');
+            if (s.queue.length >= 100)
+                fail('队列已满');
+            if (s.queue.some(x => x.videoId === id) || p.current?.videoId === id)
+                fail('歌曲已在队列中');
+            s.queue.push({ id: randomUUID(), videoId: id, title: String(a.title || id).slice(0, 180), by: m.nickname, member: t, addedAt: Date.now() });
+            if (!p.current)
+                advance(s);
+            break;
+        }
+        case 'top':
+        case 'delete': {
+            const i = s.queue.findIndex(x => x.id === a.id);
+            if (i < 0)
+                fail('歌曲已被移动或删除', 409);
+            if (!own && s.queue[i].member !== t && !s.permissions.deleteOthers)
+                fail('房主未开放此权限', 403);
+            const [v] = s.queue.splice(i, 1);
+            if (a.type === 'top')
+                s.queue.unshift(v);
+            break;
+        }
+        case 'reorder':
+            if (!own)
+                fail('需要房主权限', 403);
+            if (!Array.isArray(a.ids) || a.ids.length !== s.queue.length || new Set(a.ids).size !== s.queue.length || a.ids.some(id => !s.queue.some(x => x.id === id)))
+                fail('队列已变化，请重试', 409);
+            s.queue = a.ids.map(id => s.queue.find(x => x.id === id));
+            break;
+        case 'skip':
+            if (!own && !s.permissions.skip)
+                fail('房主未开放切歌', 403);
+            if (a.currentId !== p.current?.id)
+                fail('歌曲已切换', 409);
+            advance(s);
+            break;
+        case 'clear':
+            if (!own)
+                fail('需要房主权限', 403);
+            s.queue = [];
+            break;
+        case 'settings':
+            if (!own)
+                fail('需要房主权限', 403);
+            for (const k of ['skip', 'deleteOthers', 'volume'])
+                s.permissions[k] = a[k] === true;
+            s.autoSkip = a.autoSkip === true;
+            break;
+        case 'close':
+            if (!own)
+                fail('需要房主权限', 403);
+            s.closed = true;
+            break;
+        case 'favorite': {
+            const song = p.current || s.queue.find(x => x.id === a.id);
+            if (!song)
+                fail('没有可收藏的歌曲');
+            const i = s.favorites.findIndex(x => x.videoId === song.videoId);
+            if (i < 0)
+                s.favorites.push({ ...song });
+            else
+                s.favorites.splice(i, 1);
+            break;
+        }
+        case 'claim':
+            if (typeof a.device !== 'string' || a.device.length < 10 || a.device.length > 150)
+                fail('无效终端标识');
+            if (p.lease && Date.now() - p.seen < 15000 && p.lease !== a.device)
+                fail('已有主播放终端，请先关闭原终端并等待15秒', 409);
+            if (!own)
+                fail('请由房主打开播放终端', 403);
+            p.lease = a.device;
+            p.seen = Date.now();
+            break;
+        case 'report':
+            if (p.lease !== a.device)
+                fail('播放终端授权失效', 403);
+            p.seen = Date.now();
+            if (a.currentId === p.current?.id) {
+                p.time = Math.max(0, Number(a.time) || 0);
+                p.duration = Math.max(0, Number(a.duration) || 0);
+                p.status = String(a.status || 'idle').slice(0, 80);
+                if (a.ended || a.error) {
+                    if (a.error)
+                        p.status = '视频播放错误 ' + String(a.error);
+                    if (a.ended || s.autoSkip)
+                        advance(s);
+                }
+            }
+            if (a.ack)
+                s.commands = s.commands.filter(c => c.id !== a.ack);
+            break;
+        case 'control':
+            if (!['play', 'pause', 'seek', 'volume'].includes(a.control))
+                fail('无效指令');
+            if (a.control === 'volume' && !own && !s.permissions.volume)
+                fail('房主未开放音量权限', 403);
+            if (Date.now() - p.seen > 15000)
+                fail('播放终端离线，请先打开电视播放页', 409);
+            s.commands.push({ id: a.requestId, control: a.control, value: Math.max(0, Math.min(a.control === 'seek' ? p.duration : 100, Number(a.value) || 0)), created: Date.now() });
+            s.commands = s.commands.filter(c => Date.now() - c.created < 15000).slice(-30);
+            break;
+        default: fail('未知操作');
+    }
+    s.version++;
+    s.processed.push(a.requestId);
+    s.processed = s.processed.slice(-500);
+}
+function createHandler({ transact, authorize, bind, env, fetcher = fetch }) {
+    const inflight = new Map();
+    return async function (req) {
+        const origin = req.headers.get('origin');
+        const allowed = (env('PUBLIC_ORIGIN') || '').split(',').map(x => x.trim());
+        const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Vary': 'Origin', 'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0] || '', 'Access-Control-Allow-Headers': 'authorization,apikey,content-type,x-room-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+        const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers });
+        try {
+            if (origin && !allowed.includes(origin))
+                fail('此网址未获授权，请使用正式网站地址', 403);
+            if (req.method === 'OPTIONS')
+                return new Response(null, { status: 204, headers });
+            const user = await authorize(req);
+            if (!user)
+                fail('匿名身份认证失效，请重新打开页面', 401);
+            const url = new URL(req.url), path = url.pathname.replace(/^.*\/jukebox(?=\/|$)/, '') || '/';
+            const t = req.headers.get('x-room-token') || '';
+            let body = {};
+            if (req.method === 'POST') {
+                const raw = await req.text();
+                if (raw.length > 16000)
+                    fail('请求过大', 413);
+                try {
+                    body = JSON.parse(raw);
+                }
+                catch {
+                    fail('请求格式错误');
+                }
+            }
+            if (path === '/rooms' && req.method === 'POST') {
+                await transact('room-create-budget', s => { const day = new Date().toISOString().slice(0, 10); if (!s || s.day !== day)
+                    s = { day, count: 0 }; if (s.count >= 50)
+                    fail('今日创建房间上限已到', 429); s.count++; return { state: s }; });
+                const id = token(), s = createRoom(String(body.nickname || '房主'));
+                await transact(id, () => ({ state: s }));
+                await bind(id, user);
+                return json({ id, token: s.owner, invite: s.invite });
+            }
+            const match = path.match(/^\/rooms\/([\w-]+)(?:\/(join|action|search))?$/);
+            if (!match)
+                fail('接口不存在', 404);
+            const [, id, op] = match;
+            if (op === 'join' && req.method === 'POST') {
+                const result = await transact(id, s => { if (!s || s.closed || s.invite !== body.invite)
+                    fail('加入链接无效', 403); if (Object.keys(s.members).length >= 100)
+                    fail('成员已满'); const key = token(); s.members[key] = { nickname: String(body.nickname || '家人').slice(0, 24), role: 'guest', seen: Date.now() }; return { state: s, result: { token: key } }; });
+                await bind(id, user);
+                return json(result);
+            }
+            if (!op && req.method === 'GET') {
+                const result = await transact(id, s => { member(s, t).seen = Date.now(); const out = snapshot(s, t); if (url.searchParams.get('device') === s.playback.lease)
+                    out.pending = s.commands.filter(c => Date.now() - c.created < 15000); return { state: s, result: out }; });
+                await bind(id, user);
+                return json(result);
+            }
+            if (op === 'action' && req.method === 'POST') {
+                const result = await transact(id, s => { mutate(s, t, body); const out = s.closed ? { closed: true } : snapshot(s, t); if (body.device === s.playback.lease)
+                    out.pending = s.commands.filter(c => Date.now() - c.created < 15000); return { state: s, result: out, notify: body.type !== 'report' || body.ended || body.error }; });
+                return json(result);
+            }
+            if (op === 'search' && req.method === 'POST') {
+                await transact(id, s => { member(s, t); return { state: s }; });
+                const keyApi = env('YOUTUBE_API_KEY');
+                if (!keyApi)
+                    fail('在线搜索未配置，请先使用 YouTube 链接点歌', 503);
+                const q = String(body.q || '').trim().slice(0, 100);
+                if (q.length < 2)
+                    fail('请输入至少两个字');
+                const key = q + (body.original ? ' 原唱 official' : ' KTV 伴奏 Karaoke');
+                const cached = await transact('search-budget', s => { const date = new Date().toISOString().slice(0, 10); if (!s || s.date !== date)
+                    s = { date, count: 0, rates: {}, cache: {} }; const now = Date.now(); if (s.cache[key] && now - s.cache[key].at < 3600000)
+                    return { state: s, result: s.cache[key].items }; if (now - (s.rates[user] || 0) < 5000)
+                    fail('请等待5秒后再搜索', 429); if (s.count >= Number(env('SEARCH_DAILY_BUDGET') || 60))
+                    fail('今日搜索预算已用完，请使用链接或收藏', 429); s.rates[user] = now; s.count++; return { state: s }; });
+                if (cached)
+                    return json(cached);
+                if (!inflight.has(key))
+                    inflight.set(key, (async () => { const u = new URL('https://www.googleapis.com/youtube/v3/search'); Object.entries({ part: 'snippet', type: 'video', videoEmbeddable: 'true', maxResults: '12', q: key, key: keyApi }).forEach(([k, v]) => u.searchParams.set(k, v)); const r = await fetcher(u, { signal: AbortSignal.timeout(12000) }); if (!r.ok)
+                        fail('YouTube 搜索失败或额度耗尽，请用链接点歌', 503); const d = await r.json(); const items = d.items.map(x => ({ videoId: x.id.videoId, title: x.snippet.title, channel: x.snippet.channelTitle, version: '标题推断，版本未经人工验证' })); await transact('search-budget', s => { s.cache[key] = { at: Date.now(), items }; return { state: s }; }); return items; })().finally(() => inflight.delete(key)));
+                return json(await inflight.get(key));
+            }
+            fail('不支持的请求', 405);
+        }
+        catch (e) {
+            return json({ error: e.status ? e.message : '云端服务暂不可用，请检查 Supabase 数据库、迁移及函数配置' }, e.status || 503);
+        }
+    };
+}
+import pg from 'npm:pg@8.16.3';
+const env = (name) => Deno.env.get(name);
+// JUKEBOX_DATABASE_URL must be the transaction pooler URL, server secret only.
+const pool = new pg.Pool({ connectionString: env('JUKEBOX_DATABASE_URL'), ssl: true, max: 1, connectionTimeoutMillis: 8000, idleTimeoutMillis: 10000, statement_timeout: 8000 });
+async function transact(id, fn) {
+    const c = await pool.connect();
+    try {
+        await c.query('BEGIN');
+        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [id]);
+        const r = await c.query('SELECT body FROM public.jukebox_state WHERE id=$1', [id]);
+        const value = fn(r.rows[0]?.body);
+        await c.query('INSERT INTO public.jukebox_state(id,body) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET body=excluded.body', [id, JSON.stringify(value.state)]);
+        if (value.notify)
+            await c.query('INSERT INTO public.jukebox_events(room_id,revision) VALUES($1,1) ON CONFLICT(room_id) DO UPDATE SET revision=jukebox_events.revision+1', [id]);
+        await c.query('COMMIT');
+        return value.result;
+    }
+    catch (e) {
+        await c.query('ROLLBACK');
+        throw e;
+    }
+    finally {
+        c.release();
+    }
+}
+async function authorize(req) { const bearer = req.headers.get('authorization'); if (!bearer)
+    return null; const r = await fetch(env('SUPABASE_URL') + '/auth/v1/user', { headers: { Authorization: bearer, apikey: env('SUPABASE_ANON_KEY') }, signal: AbortSignal.timeout(8000) }); if (!r.ok)
+    return null; return (await r.json()).id; }
+async function bind(room, user) { await pool.query('INSERT INTO public.jukebox_memberships(room_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [room, user]); }
+Deno.serve(createHandler({ transact, authorize, bind, env }));

@@ -1,0 +1,3 @@
+[functions.jukebox]
+verify_jwt = false
+# Handler explicitly validates Supabase user JWT using Auth /user on every request.

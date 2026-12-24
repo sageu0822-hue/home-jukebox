@@ -1,23 +1,41 @@
 import React,{useState,useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import QRCode from 'qrcode';
+import {pollDelay} from './polling';
+import {request,watchRoom,cloud} from './transport';
 import './style.css';
 const params=new URLSearchParams(location.search),room=params.get('room')||'',invite=params.get('invite')||'';
 const sessionKey='jukebox-'+room;
 function App(){
 const [credential,setCredential]=useState(localStorage.getItem(sessionKey)||''),[state,setState]=useState<any>(null),[page,setPage]=useState('音乐大厅'),[nickname,setNickname]=useState(localStorage.getItem('nickname')||''),[q,setQ]=useState(''),[results,setResults]=useState<any[]>([]),[link,setLink]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[qr,setQr]=useState(''),[original,setOriginal]=useState(false);
-async function api(path:string,body?:any){const r=await fetch('/api'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Authorization:'Bearer '+credential},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error);return d;}
-async function action(type:string,extra:any={}){try{await api('/rooms/'+room+'/action',{type,requestId:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),...extra});await sync();setError('');if(type==='control')setNotice('指令已发送，等待播放终端回报');}catch(e:any){setError(e.message);}}
-async function sync(){try{setState(await api('/rooms/'+room));setError('');}catch(e:any){setError(e.message);}}
-useEffect(()=>{if(room&&credential){sync();const timer=setInterval(sync,2500);return()=>clearInterval(timer);}},[credential]);
+async function api(path:string,body?:any){return request(path,credential,body);}
+async function action(type:string,extra:any={}){try{const data=await api('/rooms/'+room+'/action',{type,requestId:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),...extra});if(!data.closed)setState(data);setError('');if(type==='control')setNotice('指令已发送，等待播放终端回报');}catch(e:any){setError(e.message);}}
+useEffect(()=>{
+ if(!room||!credential)return;
+ let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,lastActive=Date.now(),failures=0,running=false;
+ const controller=new AbortController();
+ async function poll(){
+  if(stopped||running||pollDelay(document.hidden,Date.now()-lastActive,failures)===null)return;
+  running=true;
+  try{const data=await request('/rooms/'+room,credential,undefined,controller.signal);if(!stopped){setState(data);setError('');failures=0;}}
+  catch(e:any){if(!stopped){setError(e.message);failures++;if(e.status===403||e.status===404){stopped=true;}}}
+  finally{running=false;if(!stopped){const delay=pollDelay(document.hidden,Date.now()-lastActive,failures);if(delay!==null)timer=setTimeout(poll,cloud?Math.max(60000,delay):delay);}}
+ }
+ function wake(){lastActive=Date.now();if(!timer&&!running&&!stopped)void poll();}
+ function visible(){if(timer){clearTimeout(timer);timer=undefined;}if(!document.hidden)wake();}
+ function activity(){lastActive=Date.now();if(timer){clearTimeout(timer);timer=undefined;}if(!running&&!stopped)timer=setTimeout(poll,5000);}
+ let unsubscribe=()=>{};if(cloud)watchRoom(room,()=>{if(timer)clearTimeout(timer);timer=undefined;void poll();}).then(stop=>{if(stopped)stop();else unsubscribe=stop;}).catch(()=>{setNotice('实时连接暂不可用，已使用低频同步');});
+ document.addEventListener('visibilitychange',visible);document.addEventListener('pointerdown',activity);document.addEventListener('keydown',activity);void poll();
+ return()=>{stopped=true;unsubscribe();controller.abort();if(timer)clearTimeout(timer);document.removeEventListener('visibilitychange',visible);document.removeEventListener('pointerdown',activity);document.removeEventListener('keydown',activity);};
+},[credential]);
 const joinUrl=state?.invite?location.origin+'/?room='+room+'&invite='+state.invite:'';
 useEffect(()=>{if(joinUrl)QRCode.toDataURL(joinUrl,{margin:2,width:180,color:{dark:'#211e1c',light:'#f4e5ce'}}).then(setQr);},[joinUrl]);
-async function enter(){try{localStorage.setItem('nickname',nickname);if(!room){const d=await api('/rooms',{nickname});localStorage.setItem('jukebox-'+d.id,d.token);location.href='/?room='+d.id;}else{const d=await api('/rooms/'+room+'/join',{invite,nickname});localStorage.setItem(sessionKey,d.token);setCredential(d.token);}}catch(e:any){setError(e.message);}}
+async function enter(){if(busy)return;setBusy(true);setError('');try{localStorage.setItem('nickname',nickname);if(!room){const d=await api('/rooms',{nickname});localStorage.setItem('jukebox-'+d.id,d.token);location.href='/?room='+d.id;}else{const d=await api('/rooms/'+room+'/join',{invite,nickname});localStorage.setItem(sessionKey,d.token);setCredential(d.token);}}catch(e:any){setError(e.message);}finally{setBusy(false);}}
 async function search(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');try{setResults(await api('/rooms/'+room+'/search',{q,original}));setPage('在线搜索');}catch(e:any){setError(e.message);}finally{setBusy(false);}}
 const song=state?.playback.current;const owner=state?.role==='owner';
 const nav=['音乐大厅','在线搜索','歌手分类','家庭收藏','最近点歌','家庭歌单','房间设置'];
 function list(items:any[],enqueue=true){return items.length?<div className="song-list">{items.map((s:any,i:number)=><article key={s.id||s.videoId}><span className="index">{String(i+1).padStart(2,'0')}</span><div className="song-text"><strong>{s.title}</strong><small>{s.channel||s.by||'YouTube 视频'} · {s.version||'手动选择的视频，版本未经验证'}</small></div>{enqueue?<button onClick={()=>action('enqueue',s)}>＋ 点歌</button>:<><button onClick={()=>action('top',{id:s.id})}>置顶</button><button onClick={()=>action('delete',{id:s.id})}>删除</button></>}</article>)}</div>:<div className="empty">这里还没有唱片。<br/><small>从一首喜欢的歌，开始今晚的聚会。</small></div>;}
-if(!room||!credential)return <div className="welcome"><div className="brand">◎ HOME JUKEBOX</div><div className="vinyl"/><small>YOUR HOME. YOUR MUSIC.</small><h1>好久不见，<br/>一起唱首歌吧。</h1><p>家庭点歌台 · 手机点歌，客厅开唱</p><input aria-label="昵称" value={nickname} onChange={e=>setNickname(e.target.value)} placeholder="你的昵称" maxLength={24}/><button className="primary" onClick={enter}>{room?'加入家庭房间':'创建家庭房间'}</button>{error&&<p role="alert">{error}</p>}<a href="/compat.html">设备兼容性检测</a><small>无需注册 · 不下载音视频 · YouTube 官方播放</small></div>;
+if(!room||!credential)return <div className="welcome"><div className="brand">◎ HOME JUKEBOX</div><div className="vinyl"/><small>YOUR HOME. YOUR MUSIC.</small><h1>好久不见，<br/>一起唱首歌吧。</h1><p>家庭点歌台 · 手机点歌，客厅开唱</p><input aria-label="昵称" value={nickname} onChange={e=>setNickname(e.target.value)} placeholder="你的昵称" maxLength={24}/><button className="primary" disabled={busy} onClick={enter}>{busy?'正在连接，请稍候…':room?'加入家庭房间':'创建家庭房间'}</button>{error&&<p role="alert" style={{color:'#ffbd9c',padding:'16px',border:'1px solid #a66',overflowWrap:'anywhere'}}>{error}</p>}<a href="/compat.html">设备兼容性检测</a><small>无需注册 · 不下载音视频 · YouTube 官方播放</small></div>;
 return <div className="app"><aside className="sidebar"><div className="brand">◎ <span>HOME<br/>JUKEBOX</span></div><small className="eyebrow">家的声音，随时响起</small><nav>{nav.map((n,i)=><button className={page===n?'selected':''} onClick={()=>setPage(n)} key={n}><span>{['◉','⌕','♫','♡','◷','▤','⚙'][i]}</span>{n}</button>)}</nav><div className="room-card"><small>PRIVATE LISTENING ROOM</small><p>我们的家庭音乐室</p><span>{state?.members.length||0} 位家人在线</span>{qr&&<img src={qr} alt="手机扫码加入房间"/>}<button onClick={()=>navigator.clipboard.writeText(joinUrl).then(()=>setNotice('加入链接已复制')).catch(()=>setNotice(joinUrl))}>复制邀请链接</button></div></aside>
 <main><header><span>家庭点歌台 <b>/ {page}</b></span><span className="connection">{state?'● 房间已连接':'○ 连接中'}</span></header><form className="search" onSubmit={search}><span>⌕</span><input aria-label="搜索歌曲" value={q} onChange={e=>setQ(e.target.value)} placeholder="搜一首歌，把回忆唱出来…"/><button disabled={busy}>{busy?'搜索中…':'搜索'}</button></form>{error&&<div className="alert" role="alert">{error}</div>}{notice&&<div className="notice" onClick={()=>setNotice('')}>{notice}　×</div>}
 {page==='音乐大厅'&&<><section className="hero"><div><span className="eyebrow">THE LIVING ROOM SESSIONS</span><h1>把客厅，<br/>变成我们的演唱会。</h1><p>熟悉的旋律，最亲近的人。<br/>今晚的主角，就是你。</p><button className="primary" onClick={()=>setPage('在线搜索')}>点一首喜欢的歌</button></div><div className="record-scene"><div className="sleeve">HOME<br/><em>sweet</em><br/>MUSIC<span>VOL. 01 / FAMILY COLLECTION</span></div><div className="vinyl"/></div></section><div className="section-heading"><h2>家庭热播 <small>ON REPEAT</small></h2><span>从真实播放记录中积累</span></div>{list(state?.history.slice(0,5)||[])}<div className="section-heading"><h2>最近点歌 <small>RECENTLY ADDED</small></h2></div>{list(state?.queue||[])}</>}
@@ -31,4 +49,5 @@ return <div className="app"><aside className="sidebar"><div className="brand">�
 <footer><div><span className="cover">♫</span><div><strong>{song?.title||'家庭点歌台'}</strong><small>{song?.by||'音乐，让我们更靠近'}</small></div></div><div className="transport"><button disabled title="请从历史点歌重新加入">上一首</button><button className="play" aria-label="播放" onClick={()=>action('control',{control:'play'})}>▶</button><button aria-label="暂停" onClick={()=>action('control',{control:'pause'})}>Ⅱ</button><button onClick={()=>action('skip',{currentId:song?.id})}>下一首</button></div><div className="progress"><span>{Math.floor(state?.playback.time||0)}s</span><progress value={state?.playback.time||0} max={state?.playback.duration||1}/><button onClick={()=>setPage('遥控')}>遥控</button></div></footer><nav className="mobile-nav">{['在线搜索','队列','遥控'].map((n,i)=><button className={page===n?'selected':''} onClick={()=>setPage(n)} key={n}>{['♫ 点歌','☷ 队列','◉ 遥控'][i]}</button>)}</nav></div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);
+
 

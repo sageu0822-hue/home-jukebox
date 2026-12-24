@@ -1,0 +1,13 @@
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import ts from 'typescript';
+const read=p=>readFileSync(p,'utf8');
+const domain=read('supabase/functions/_shared/domain.js').replace(/^export /gm,'');
+const handler=read('supabase/functions/_shared/handler.js').replace(/^import .*from '\.\/domain\.js';\r?\n/m,'').replace(/^export /gm,'');
+const entry=read('supabase/functions/jukebox/index.ts').replace(/^import .*from '\.\.\/_shared\/handler\.js';\r?\n/m,'');
+const source='// Generated from the tested project sources. No passwords belong in this file.\n'+domain+'\n'+handler+'\n'+entry;
+const result=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
+if(result.diagnostics?.length)throw Error('Dashboard bundle syntax validation failed');
+if(/from ['"]\.{1,2}\//.test(result.outputText))throw Error('Unexpected relative module import');
+mkdirSync('supabase/dashboard',{recursive:true});
+writeFileSync('supabase/dashboard/jukebox-index.txt',result.outputText);
+console.log('Single-file dashboard code generated and syntax-checked; cloud runtime not verified.');

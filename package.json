@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=.env server/index.js",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/config.mjs && tsc --noEmit && vite build --configLoader native",
     "test": "vitest run --configLoader native",
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "express": "^5.1.0",
     "pg": "^8.16.0",
     "qrcode": "^1.5.4",

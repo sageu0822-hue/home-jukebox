@@ -1,5 +1,14 @@
 # 测试记录
 
+## 2026-12-24 Supabase 迁移本地验证
+
+- 构建（TypeScript + Vite多入口）通过；Edge入口仅完成TypeScript语法转译检查，未运行真实Deno/云端部署。
+- Vitest 15项通过：原房间逻辑、轮询节流、Edge请求处理器身份/来源/成员权限、凭证清理、通知与上报分离。
+- Chrome 2个场景执行通过：创建忙碌态/禁止重复提交/模拟503错误可见，以及真实本地SQLite双用户并发、刷新恢复、权限403、手机无横向溢出。503为明确标识的自动化测试注入，不作为真实云端结果。
+- npm audit --omit=dev：0已知漏洞。
+- 真实Supabase匿名Auth、数据库迁移、Realtime RLS、PostgreSQL TLS、Edge运行时与官方YouTube播放：尚未验证，必须配置后联调。Netlify上的旧站尚未修改。
+- PS4旧浏览器模块/SDK兼容性待真机，不沿用旧版ES5兼容性描述。
+
 日期：2026-12-23；Windows / Node 26.13.0。
 
 | 检查 | 结果 | 范围 |
