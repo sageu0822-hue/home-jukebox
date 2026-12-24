@@ -1,4 +1,27 @@
 import {createRoom,token,member,snapshot,mutate,fail} from './domain.js';
+export function backendFailure(error){
+ const messages={
+  CONFIG_DB_MISSING:'后台未配置 JUKEBOX_DATABASE_URL。请在 Supabase 函数 Secrets 中保存此项。',
+  CONFIG_DB_PLACEHOLDER:'数据库连接串仍含 YOUR-PASSWORD 占位文字，尚未填入实际数据库密码。',
+  '28P01':'数据库密码验证失败。请核对 Supabase 函数 JUKEBOX_DATABASE_URL 中的数据库密码；特殊字符需要 URL 编码。',
+  '42P01':'点歌台数据库表不存在。请确认函数连接的是执行了001和002迁移的同一个项目。',
+  '42501':'数据库账号缺少点歌台表访问权限，请检查连接账号。',
+  ENOTFOUND:'数据库服务器地址无法解析。请重新核对 Transaction pooler 连接串的服务器地址。',
+  EAI_AGAIN:'数据库服务器域名暂时无法解析，请稍后重试。',
+  ECONNREFUSED:'数据库连接被拒绝。请核对 Transaction pooler 的地址和端口。',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE:'数据库 TLS 证书链验证失败，需要修正后台证书配置。',
+  SELF_SIGNED_CERT_IN_CHAIN:'数据库 TLS 证书链包含未信任证书，需要修正后台证书配置。',
+  DEPTH_ZERO_SELF_SIGNED_CERT:'数据库 TLS 证书未被信任，需要修正后台证书配置。',
+  CERT_HAS_EXPIRED:'数据库 TLS 证书已过期。',
+  ERR_TLS_CERT_ALTNAME_INVALID:'数据库 TLS 证书与服务器地址不匹配。',
+  '53300':'数据库连接数已达到上限，请关闭闲置终端后稍后重试。',
+  '57014':'数据库操作等待超时，请检查连接池和锁等待。'
+ };
+ const code=String(error?.code||'');
+ if(messages[code])return {code,error:messages[code]};
+ if(/timeout|timed out/i.test(error?.message||''))return {code:'DB_TIMEOUT',error:'后台连接超时。需要检查数据库连接池地址、端口与项目运行状态。'};
+ return {code:'BACKEND_UNEXPECTED',error:'后台发生未分类错误，需要查看 Supabase 函数日志；请勿继续修改前端配置。'};
+}
 export function createHandler({transact,authorize,bind,env,fetcher=fetch}) {
  const inflight=new Map();
  return async function(req){
@@ -25,6 +48,6 @@ export function createHandler({transact,authorize,bind,env,fetcher=fetch}) {
  const cached=await transact('search-budget',s=>{const date=new Date().toISOString().slice(0,10);if(!s||s.date!==date)s={date,count:0,rates:{},cache:{}};const now=Date.now();if(s.cache[key]&&now-s.cache[key].at<3600000)return {state:s,result:s.cache[key].items};if(now-(s.rates[user]||0)<5000)fail('请等待5秒后再搜索',429);if(s.count>=Number(env('SEARCH_DAILY_BUDGET')||60))fail('今日搜索预算已用完，请使用链接或收藏',429);s.rates[user]=now;s.count++;return {state:s};});if(cached)return json(cached);
  if(!inflight.has(key))inflight.set(key,(async()=>{const u=new URL('https://www.googleapis.com/youtube/v3/search');Object.entries({part:'snippet',type:'video',videoEmbeddable:'true',maxResults:'12',q:key,key:keyApi}).forEach(([k,v])=>u.searchParams.set(k,v));const r=await fetcher(u,{signal:AbortSignal.timeout(12000)});if(!r.ok)fail('YouTube 搜索失败或额度耗尽，请用链接点歌',503);const d=await r.json();const items=d.items.map(x=>({videoId:x.id.videoId,title:x.snippet.title,channel:x.snippet.channelTitle,version:'标题推断，版本未经人工验证'}));await transact('search-budget',s=>{s.cache[key]={at:Date.now(),items};return {state:s};});return items;})().finally(()=>inflight.delete(key)));return json(await inflight.get(key));}
  fail('不支持的请求',405);
- }catch(e){return json({error:e.status?e.message:'云端服务暂不可用，请检查 Supabase 数据库、迁移及函数配置'},e.status||503);}
+ }catch(e){if(e.status)return json({error:e.message},e.status);const safe=backendFailure(e);console.error('jukebox_backend_failure',safe.code);return json(safe,503);}
  };
 }

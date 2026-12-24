@@ -23,6 +23,6 @@ export async function request(path:string,credential:string,body?:any,signal?:Ab
 }
 export async function watchRoom(room:string,onChange:()=>void){
  if(!client)return ()=>{};
- await accessToken();const channel=client.channel('room-'+room).on('postgres_changes',{event:'*',schema:'public',table:'jukebox_events',filter:'room_id=eq.'+room},onChange).subscribe(status=>{if(status==='SUBSCRIBED')onChange();});
+ await client.realtime.setAuth(await accessToken());const channel=client.channel('room-'+room).on('postgres_changes',{event:'*',schema:'public',table:'jukebox_events',filter:'room_id=eq.'+room},onChange).subscribe(status=>{if(status==='SUBSCRIBED')onChange();});
  return ()=>{void client.removeChannel(channel);};
 }
