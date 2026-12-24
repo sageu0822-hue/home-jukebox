@@ -15,7 +15,7 @@ Supabase 仍有资源上限，不承诺免费额度无限。控制端采用变�
 3. Supabase 项目设置/API Keys 中取得项目 URL 和 **Publishable Key**。这两项是公开客户端配置；绝不能使用 service_role、Secret key 或数据库密码。
 4. Supabase Edge Functions → Secrets 配置：
    - `JUKEBOX_DATABASE_URL`：之前的 Transaction pooler 完整连接串（含正确密码，仅在后台保存）。
-   - `PUBLIC_ORIGIN`：`https://home-jukebox-315r.netlify.app`（以最终正式域名为准，可用逗号列出多个明确允许域名）。不要用通配符。
+   - `PUBLIC_ORIGIN`：填写最终正式网站的完整来源地址（例如 `https://your-app.netlify.app`，须替换为你自己的实际域名；可用逗号列出多个明确允许域名）。不要用通配符。
    - `SEARCH_DAILY_BUDGET`：`60`。
    - `YOUTUBE_API_KEY`：可稍后设置，没配置时使用手动视频链接。
 5. 部署 Supabase 函数。推荐在解压后的项目目录用终端执行下面命令；登录和数据库密码由用户自己输入，不发聊天：
